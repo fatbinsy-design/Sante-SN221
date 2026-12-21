@@ -1,0 +1,31 @@
+# Environnement local complet : PostgreSQL 16 + API Spring Boot
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: santesn
+      POSTGRES_USER: santesn
+      POSTGRES_PASSWORD: santesn
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U santesn -d santesn"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://santesn:santesn@db:5432/santesn
+      DIRECT_URL: ""
+    ports:
+      - "5000:5000"
+
+volumes:
+  pgdata:

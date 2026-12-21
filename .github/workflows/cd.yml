@@ -1,0 +1,80 @@
+# Livraison continue : image versionnée publiée sur GHCR, puis déploiement en production
+# après validation manuelle (environnement GitHub "production" avec reviewers obligatoires).
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/sante-sn-api
+
+jobs:
+  publish:
+    name: Publier l'image
+    if: >-
+      ${{
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - id: meta
+        run: echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build + push (tag = commit)
+        run: |
+          IMAGE_LC=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          docker build -t "$IMAGE_LC:${{ steps.meta.outputs.tag }}" -t "$IMAGE_LC:latest" .
+          docker push "$IMAGE_LC:${{ steps.meta.outputs.tag }}"
+          docker push "$IMAGE_LC:latest"
+
+  deploy:
+    name: Déployer en production
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Déploiement SSH avec retour arrière automatique
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_SSH_HOST }}
+          username: ${{ secrets.DEPLOY_SSH_USER }}
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            IMAGE=$(echo "${{ env.IMAGE }}" | tr '[:upper:]' '[:lower:]')
+            NEW="$IMAGE:${{ needs.publish.outputs.tag }}"
+            PREV=$(docker inspect --format '{{.Config.Image}}' sante-sn-api 2>/dev/null || true)
+            docker pull "$NEW"
+            docker rm -f sante-sn-api 2>/dev/null || true
+            docker run -d --name sante-sn-api --restart unless-stopped --env-file /opt/sante-sn/.env -p 5000:5000 "$NEW"
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost:5000/actuator/health; then echo "Déploiement OK : $NEW"; exit 0; fi
+              sleep 5
+            done
+            echo "Échec du contrôle de santé, retour à $PREV"
+            docker rm -f sante-sn-api
+            if [ -n "$PREV" ]; then docker run -d --name sante-sn-api --restart unless-stopped --env-file /opt/sante-sn/.env -p 5000:5000 "$PREV"; fi
+            exit 1
