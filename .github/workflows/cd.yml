@@ -1,5 +1,4 @@
-# Livraison continue : image versionnée publiée sur GHCR, puis déploiement en production
-# après validation manuelle (environnement GitHub "production" avec reviewers obligatoires).
+# Déploiement continu : Render déploie le commit après la réussite du CI.
 name: CD
 
 on:
@@ -12,15 +11,11 @@ concurrency:
   group: production
   cancel-in-progress: false
 
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/sante-sn-api
-
 jobs:
   publish:
-    name: Publier l'image
+    name: Publier l'image Docker dans GHCR
     if: >-
       ${{
-        github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'main' &&
@@ -43,46 +38,44 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Préparer Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Construire et publier l'image GHCR
+      - uses: docker/setup-buildx-action@v3
+      - name: Construire et publier les tags versionné et latest
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
-            ${{ env.IMAGE }}:latest
+            ghcr.io/${{ github.repository_owner }}/sante-sn-api:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/sante-sn-api:latest
           labels: |
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           provenance: false
 
   deploy:
-    name: Déployer en production
+    name: Déployer sur Render
     needs: publish
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      }}
     runs-on: ubuntu-latest
-    environment: production
+    permissions:
+      contents: read
     steps:
-      - name: Déploiement SSH avec retour arrière automatique
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.DEPLOY_SSH_HOST }}
-          username: ${{ secrets.DEPLOY_SSH_USER }}
-          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
-          script: |
-            set -e
-            IMAGE=$(echo "${{ env.IMAGE }}" | tr '[:upper:]' '[:lower:]')
-            NEW="$IMAGE:${{ needs.publish.outputs.tag }}"
-            PREV=$(docker inspect --format '{{.Config.Image}}' sante-sn-api 2>/dev/null || true)
-            docker pull "$NEW"
-            docker rm -f sante-sn-api 2>/dev/null || true
-            docker run -d --name sante-sn-api --restart unless-stopped --env-file /opt/sante-sn/.env -p 5000:5000 "$NEW"
-            for i in $(seq 1 30); do
-              if curl -fsS http://localhost:5000/actuator/health; then echo "Déploiement OK : $NEW"; exit 0; fi
-              sleep 5
-            done
-            echo "Échec du contrôle de santé, retour à $PREV"
-            docker rm -f sante-sn-api
-            if [ -n "$PREV" ]; then docker run -d --name sante-sn-api --restart unless-stopped --env-file /opt/sante-sn/.env -p 5000:5000 "$PREV"; fi
+      - name: Déclencher le déploiement Render du commit validé
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          RENDER_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "Secret GitHub manquant : RENDER_DEPLOY_HOOK_URL" >&2
             exit 1
+          fi
+          curl --fail-with-body --silent --show-error --get \
+            --data-urlencode "ref=${RENDER_COMMIT_SHA}" \
+            "$RENDER_DEPLOY_HOOK_URL"
