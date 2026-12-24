@@ -109,20 +109,27 @@ avant toute prise de rendez-vous, et choisit un jour ouvré.
 
 ## 6. CI/CD (GitHub Actions)
 
-- **`ci.yml`** (push / pull request) : `mvn verify` → démarrage de l'API avec PostgreSQL de test et
-  données de démonstration → script E2E → construction d'image Docker. Les rapports JUnit et E2E sont
-  publiés comme artefacts de l'exécution ; le rapport E2E retire les jetons de réponse.
-- **`cd.yml`** : ne publie et ne déploie qu'après une CI réussie déclenchée par un push sur `main`
-  depuis ce dépôt. L'image est publiée dans GitHub Container Registry avec le hash court du commit.
-  Le déploiement SSH attend la validation de l'environnement GitHub `production`, contrôle la santé
-  et tente de relancer l'image précédente si le contrôle échoue.
+- **CI (`ci.yml`)** se lance sur les push et pull requests vers `main` ou `develop`, ainsi qu'à la
+  demande. Il exécute `mvn -B verify`, démarre l'API avec un PostgreSQL 16 temporaire pour le parcours
+  E2E, puis construit l'image Docker. Les rapports JUnit et E2E sont disponibles dans les artefacts
+  de l'exécution GitHub Actions. Les clés du CI sont des valeurs de test, séparées de Neon et des
+  secrets de production.
+- **CD (`cd.yml`)** attend la fin du workflow CI. Il agit seulement si le CI a réussi pour un push
+  sur `main` provenant de ce dépôt. Il publie l'image dans GHCR avec un tag correspondant au commit
+  et le tag `latest`, puis appelle le hook Render avec le SHA du commit validé.
+- **Source Render** : le service est relié au dépôt GitHub. Render déploie donc le commit du dépôt
+  et construit l'application avec le `Dockerfile`. L'image GHCR est aussi publiée, mais le service
+  Render actuel ne la consomme pas. Pour garder le CI comme barrière de déploiement, désactiver
+  l'auto-déploiement Render et laisser le hook GitHub Actions déclencher le déploiement.
 
-Pour rendre la validation manuelle effective, configurez des réviseurs obligatoires dans les règles
-de protection de l'environnement GitHub `production`. Un fichier YAML ne crée pas cette règle. Les
-exécutions GitHub et le déploiement restent à confirmer dans l'onglet Actions du dépôt.
+Secrets et configuration : `RENDER_DEPLOY_HOOK_URL` est un secret du dépôt GitHub, dans **Settings →
+Secrets and variables → Actions**. Les variables utilisées par l'application (`DATABASE_URL`, clés
+JWT et services activés) se configurent dans l'environnement du service Render. Le fichier local
+`.env` reste ignoré par Git ; `.env.example` ne doit contenir que des exemples.
 
-Secrets à créer dans GitHub : `DEPLOY_SSH_HOST`, `DEPLOY_SSH_USER`, `DEPLOY_SSH_PRIVATE_KEY`.
-Sur le serveur : fichier `/opt/sante-sn/.env` (jamais versionné).
+Pour suivre le pipeline, ouvrir l'onglet **Actions** du dépôt : un push sur `main` lance d'abord le
+CI, puis le CD si tous les contrôles réussissent. Les journaux de chaque job indiquent l'étape à
+corriger en cas d'échec.
 
 ## 7. Différences volontaires avec l'API Node (corrections de sécurité)
 
