@@ -84,6 +84,7 @@ Exemples : `admin.santesn@gmail.com`, `dr.maley@gmail.com`, `fatou@gmail.com`, `
 
 | URL | Description |
 |---|---|
+| `/` | Accueil JSON de l'API avec les liens de santé et de documentation |
 | `GET /health` | Disponibilité (même réponse que l'API Node) |
 | `GET /actuator/health` | Contrôle de santé (Docker, CI/CD, supervision) |
 | `/api-docs` | Swagger UI |
@@ -130,6 +131,18 @@ JWT et services activés) se configurent dans l'environnement du service Render.
 Pour suivre le pipeline, ouvrir l'onglet **Actions** du dépôt : un push sur `main` lance d'abord le
 CI, puis le CD si tous les contrôles réussissent. Les journaux de chaque job indiquent l'étape à
 corriger en cas d'échec.
+
+### Revue agentique des pull requests
+
+Le workflow `agent-review.yml` envoie le diff à l'API OpenAI Responses et publie une revue avec des
+suggestions de correctifs dans un commentaire de PR. L'agent ne pousse aucun commit et n'exécute pas
+le code de la PR. Les PR ouvertes depuis une branche du dépôt sont analysées automatiquement ; pour
+une PR provenant d'un fork, lancer **Revue agentique des pull requests** manuellement depuis l'onglet
+Actions et saisir son numéro.
+
+Configurer `OPENAI_API_KEY` comme secret GitHub dans **Settings → Secrets and variables → Actions**.
+La variable `OPENAI_MODEL` est facultative ; sa valeur par défaut est `gpt-6.2-sol`. Le diff transmis
+à OpenAI est limité à 100 000 caractères et les chemins de fichiers de secrets courants sont masqués.
 
 ## 7. Différences volontaires avec l'API Node (corrections de sécurité)
 
